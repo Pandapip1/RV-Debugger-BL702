@@ -256,6 +256,30 @@ static int test_tck_rate(void)
            tck_after(slowest, sizeof(slowest), 91);
 }
 
+/* 0x94/0x95/0x9c/0x9d clock until GPIOL1 changes; this debugger has no
+ * GPIOL1, so they are bad commands, and the stream stays in step. */
+static int test_gpiol1_wait_is_bad_command(void)
+{
+    static const uint8_t ops[] = { 0x94, 0x95, 0x9c, 0x9d };
+    struct stream s = { 0 };
+
+    sim_reset();
+    for (size_t i = 0; i < sizeof(ops); i++) {
+        PUT(&s, ops[i]);
+    }
+    PUT(&s, 0x81);
+    sim_run(s.buf, s.len, 9);
+
+    CHECK(sim.in_len == 9, "got %zu response bytes, want 9", sim.in_len);
+    for (size_t i = 0; i < sizeof(ops); i++) {
+        CHECK(sim.in[2 * i] == 0xfa && sim.in[2 * i + 1] == ops[i], "0x%02x not answered as bad", ops[i]);
+    }
+    uint64_t clocks = sim.tck_cycles;
+    CHECK(clocks == 0, "%llu clocks", (unsigned long long)clocks);
+    free(s.buf);
+    return 0;
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -271,6 +295,7 @@ static const struct test tests[] = {
     { "read_64k", test_read_64k },
     { "clock_only", test_clock_only },
     { "tck_rate", test_tck_rate },
+    { "gpiol1_wait_is_bad_command", test_gpiol1_wait_is_bad_command },
 };
 
 int main(void)
