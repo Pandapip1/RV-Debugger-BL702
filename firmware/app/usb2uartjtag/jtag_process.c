@@ -20,40 +20,12 @@
 #define MPSSE_GOWIN_ERASE_CLOCKS 150000
 #define MPSSE_GOWIN_ERASE_HALF_NOPS 2
 
-/* Gowin splits every embedded-flash DR32 into 0x11 (24 bits),
- * 0x13 (7 bits), and 0x4b (the final TDI bit while leaving Shift-DR).
- * Buffer that exact sequence and emit the 32 clocks as one uninterrupted
- * GPIO transaction.  This preserves negative-edge MPSSE semantics across
- * command boundaries without changing openFPGALoader's LSB path. */
-#ifndef MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-#define MPSSE_GOWIN_PROGRAM_DR32_COALESCE 1
-#endif
-
 /* Execute every complete USB OUT payload in one critical section.  This is
  * required for FTDI-compatible negative-edge streams: a USB packet boundary
  * must not become an extra JTAG idle interval. */
 #ifndef MPSSE_PROCESS_PACKET_CONTIGUOUS
 #define MPSSE_PROCESS_PACKET_CONTIGUOUS 1
 #endif
-
-/* Gowin's WINUSB backend submits one complete 1754-byte embedded-flash page
- * as a single bulk transfer.  Accumulate only transfers carrying the known
- * page header, then execute the whole transfer without 64-byte USB packet
- * gaps.  Other MPSSE traffic keeps the ordinary low-latency path. */
-#ifndef MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-#define MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH 1
-#endif
-
-#ifndef MPSSE_GOWIN_PROGRAM_HALF_NOPS
-#define MPSSE_GOWIN_PROGRAM_HALF_NOPS 2
-#endif
-
-#define MPSSE_GOWIN_PROGRAM_EDGE_DELAY() do { \
-    for (volatile uint32_t edge_delay = 0; \
-         edge_delay < MPSSE_GOWIN_PROGRAM_HALF_NOPS; edge_delay++) { \
-        __asm volatile("nop" ::: "memory"); \
-    } \
-} while (0)
 
 /* GPIO access itself provides the ordinary shift pacing. */
 #define MPSSE_DELAY_LOW()  do { } while (0)
@@ -98,12 +70,6 @@ uint8_t jtag_rx_buffer[JTAG_RX_BUFFER_SIZE] __attribute__((section(".tcm_data"))
 static volatile uint32_t jtag_rx_len = 0;
 static volatile uint32_t jtag_rx_pos __attribute__((section(".tcm_data")));
 
-#if MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-static volatile bool mpsse_gowin_rx_collecting __attribute__((section(".tcm_data"))) = false;
-static volatile bool mpsse_gowin_rx_ready __attribute__((section(".tcm_data"))) = false;
-static volatile bool mpsse_gowin_rx_processing __attribute__((section(".tcm_data"))) = false;
-#endif
-
 static uint32_t mpsse_longlen __attribute__((section(".tcm_data"))) = 0;
 static uint32_t mpsse_longlen_initial __attribute__((section(".tcm_data"))) = 0;
 static bool mpsse_long_clock_candidate __attribute__((section(".tcm_data"))) = false;
@@ -112,13 +78,6 @@ static uint32_t mpsse_shortlen __attribute__((section(".tcm_data"))) = 0;
 static uint32_t mpsse_shortlen_initial __attribute__((section(".tcm_data"))) = 0;
 static uint32_t mpsse_status __attribute__((section(".tcm_data"))) = MPSSE_IDLE;
 static uint32_t jtag_cmd __attribute__((section(".tcm_data"))) = 0;
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-static bool mpsse_gowin_ir_pending __attribute__((section(".tcm_data"))) = false;
-static uint8_t mpsse_gowin_ir_low7 __attribute__((section(".tcm_data"))) = 0;
-static bool mpsse_gowin_program_active __attribute__((section(".tcm_data"))) = false;
-static uint8_t mpsse_gowin_program_word[4] __attribute__((section(".tcm_data")));
-static uint8_t mpsse_gowin_program_word_stage __attribute__((section(".tcm_data"))) = 0;
-#endif
 
 static volatile uint32_t jtag_received_flag __attribute__((section(".tcm_data"))) = false;
 
@@ -152,11 +111,6 @@ void jtag_mpsse_reset(void)
     jtag_rx_len = 0;
     jtag_rx_pos = 0;
     jtag_received_flag = false;
-#if MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-    mpsse_gowin_rx_collecting = false;
-    mpsse_gowin_rx_ready = false;
-    mpsse_gowin_rx_processing = false;
-#endif
     mpsse_longlen = 0;
     mpsse_longlen_initial = 0;
     mpsse_long_clock_candidate = false;
@@ -165,56 +119,7 @@ void jtag_mpsse_reset(void)
     mpsse_shortlen_initial = 0;
     mpsse_status = MPSSE_IDLE;
     jtag_cmd = 0;
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-    mpsse_gowin_ir_pending = false;
-    mpsse_gowin_ir_low7 = 0;
-    mpsse_gowin_program_active = false;
-    memset(mpsse_gowin_program_word, 0, sizeof(mpsse_gowin_program_word));
-    mpsse_gowin_program_word_stage = 0;
-#endif
 }
-
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-static inline __attribute__((always_inline)) void
-mpsse_gowin_clock_program_dr32(volatile uint32_t *pio, uint8_t tail)
-{
-    const uint32_t jtag_mask =
-        (1U << TCK_PIN) | (1U << TMS_PIN) | (1U << TDI_PIN);
-    uint32_t output_base = pio[2] & ~jtag_mask;
-    uint32_t output_low = output_base;
-
-    /* The first bit is established while TCK is already low.  For every
-     * later bit, the output_low write is simultaneously the falling edge and
-     * the next data update, matching FTDI's negative-edge output semantics. */
-    for (uint32_t bit_index = 0; bit_index < 32; bit_index++) {
-        uint8_t tdi;
-        if (bit_index < 24) {
-            uint32_t byte_index = bit_index >> 3;
-            uint32_t bit_in_byte = 7U - (bit_index & 7U);
-            tdi = (mpsse_gowin_program_word[byte_index] >> bit_in_byte) & 1U;
-        } else if (bit_index < 31) {
-            tdi = (mpsse_gowin_program_word[3] >> (31U - bit_index)) & 1U;
-        } else {
-            tdi = (tail >> 7) & 1U;
-        }
-
-        output_low = output_base;
-        if (tdi) {
-            output_low |= 1U << TDI_PIN;
-        }
-        if (bit_index == 31 && (tail & 1U)) {
-            output_low |= 1U << TMS_PIN;
-        }
-
-        pio[2] = output_low;
-        MPSSE_GOWIN_PROGRAM_EDGE_DELAY();
-        pio[2] = output_low | (1U << TCK_PIN);
-        MPSSE_GOWIN_PROGRAM_EDGE_DELAY();
-    }
-    pio[2] = output_low;
-}
-
-#endif
 
 static bool mpsse_long_clock_byte(uint8_t data)
 {
@@ -329,56 +234,6 @@ void usbd_cdc_jtag_out(uint8_t ep)
 {
     uint32_t chunk;
 
-#if MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-    if (!mpsse_gowin_rx_processing && !mpsse_gowin_rx_ready &&
-        (!jtag_received_flag || mpsse_gowin_rx_collecting)) {
-        uint32_t offset = mpsse_gowin_rx_collecting ? jtag_rx_len : 0;
-
-        if (offset > JTAG_RX_BUFFER_SIZE - JTAG_USB_MAX_PACKET_SIZE) {
-            mpsse_gowin_rx_collecting = false;
-            mpsse_gowin_rx_ready = true;
-            return;
-        }
-
-        usbd_ep_read(ep, jtag_rx_buffer + offset,
-                     JTAG_USB_MAX_PACKET_SIZE, &chunk);
-        if (chunk == 0) {
-            return;
-        }
-
-        jtag_rx_len = offset + chunk;
-        jtag_rx_pos = 0;
-        jtag_received_flag = true;
-
-        if (!mpsse_gowin_rx_collecting) {
-            static const uint8_t page_header[] = {
-                0x4b, 0x03, 0x03, 0x1b, 0x06, 0x71
-            };
-            uint32_t search_limit = jtag_rx_len;
-            if (search_limit > 32) {
-                search_limit = 32;
-            }
-            for (uint32_t pos = 0;
-                 pos + sizeof(page_header) <= search_limit; pos++) {
-                if (memcmp(jtag_rx_buffer + pos, page_header,
-                           sizeof(page_header)) == 0) {
-                    mpsse_gowin_rx_collecting = true;
-                    break;
-                }
-            }
-        }
-
-        if (mpsse_gowin_rx_collecting) {
-            if (chunk < JTAG_USB_MAX_PACKET_SIZE) {
-                mpsse_gowin_rx_collecting = false;
-                mpsse_gowin_rx_ready = true;
-            } else {
-                usbd_ep_read(ep, NULL, 0, NULL);
-            }
-        }
-        return;
-    }
-#else
     if (!jtag_received_flag) {
         usbd_ep_read(ep, jtag_rx_buffer, JTAG_USB_MAX_PACKET_SIZE, &chunk);
 
@@ -394,7 +249,6 @@ void usbd_cdc_jtag_out(uint8_t ep)
         jtag_rx_pos = 0;
         jtag_received_flag = true;
     }
-#endif
 }
 
 extern uint16_t usb_dc_ftdi_send_from_ringbuffer(struct device *dev, Ring_Buffer_Type *rb, uint8_t ep);
@@ -409,18 +263,11 @@ ATTR_CLOCK_SECTION void jtag_process(void)
 {
     uint32_t usb_tx_data = 0;
     uint32_t data = 0;
-    bool suppress_gpio = false;
     volatile uint32_t *pio = (volatile uint32_t *)0x40000180;
 
     if (!jtag_received_flag) {
         return;
     }
-#if MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-    if (mpsse_gowin_rx_collecting) {
-        return;
-    }
-    mpsse_gowin_rx_processing = true;
-#endif
 
     cpu_global_irq_disable();
     //if (jtag_received_flag)
@@ -609,22 +456,6 @@ process_next_mpsse_byte:
 
             case MPSSE_TRANSMIT_BYTE_MSB:
                 data = jtag_rx_buffer[jtag_rx_pos];
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-                if (mpsse_gowin_program_active && jtag_cmd == 0x11 &&
-                    mpsse_longlen_initial == 3) {
-                    uint32_t byte_index =
-                        mpsse_longlen_initial - (mpsse_longlen + 1U);
-                    if (byte_index < 3 &&
-                        mpsse_gowin_program_word_stage == byte_index) {
-                        mpsse_gowin_program_word[byte_index] = data;
-                        mpsse_gowin_program_word_stage++;
-                        suppress_gpio = true;
-                    } else {
-                        mpsse_gowin_program_active = false;
-                        mpsse_gowin_program_word_stage = 0;
-                    }
-                }
-#endif
                 if (mpsse_long_clock_byte(data)) {
                     usb_tx_data = 0;
                     if (mpsse_longlen == 0) {
@@ -637,41 +468,39 @@ process_next_mpsse_byte:
                 }
 
                 usb_tx_data = 0;
-                if (!suppress_gpio) {
 #if MPSSE_SPI_HW
-                    usb_tx_data = spi_write_read(data);
+                usb_tx_data = spi_write_read(data);
 #else
-                    for (uint32_t i = 8; i; i--) {
-                    //SCK_LOW;
-                        pio[2] &= ~(1 << TCK_PIN);
+                for (uint32_t i = 8; i; i--) {
+                //SCK_LOW;
+                    pio[2] &= ~(1 << TCK_PIN);
 
-                        MPSSE_DELAY_LOW();
+                    MPSSE_DELAY_LOW();
 
-                        if (data & 0x80) {
-                        //MOSI_HIGH;
-                            pio[2] |= (1 << TDI_PIN);
-                        } else {
-                        //MOSI_LOW;
-                            pio[2] &= ~(1 << TDI_PIN);
-                        }
-
-                        MPSSE_MSB_DATA_SETUP_DELAY();
-
-                        data <<= 1;
-                        usb_tx_data <<= 1;
-                    //SCK_HIGH;
-                        pio[2] |= (1 << TCK_PIN);
-                        MPSSE_DELAY_HIGH();
-                    //if (TDO)
-                        if (pio[0] & (1 << TDO_PIN)) {
-                            usb_tx_data |= 0x01;
-                        }
+                    if (data & 0x80) {
+                    //MOSI_HIGH;
+                        pio[2] |= (1 << TDI_PIN);
+                    } else {
+                    //MOSI_LOW;
+                        pio[2] &= ~(1 << TDI_PIN);
                     }
 
-                    //SCK_LOW;
-                    pio[2] &= ~(1 << TCK_PIN);
-#endif
+                    MPSSE_MSB_DATA_SETUP_DELAY();
+
+                    data <<= 1;
+                    usb_tx_data <<= 1;
+                //SCK_HIGH;
+                    pio[2] |= (1 << TCK_PIN);
+                    MPSSE_DELAY_HIGH();
+                //if (TDO)
+                    if (pio[0] & (1 << TDO_PIN)) {
+                        usb_tx_data |= 0x01;
+                    }
                 }
+
+                //SCK_LOW;
+                pio[2] &= ~(1 << TCK_PIN);
+#endif
 
                 if (jtag_cmd == 0x31 || jtag_cmd == 0x35) {
                     jtag_write(usb_tx_data);
@@ -702,14 +531,6 @@ process_next_mpsse_byte:
 
             case MPSSE_TRANSMIT_BIT:
                 data = jtag_rx_buffer[jtag_rx_pos];
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-                /* Gowin shifts the low seven IR bits with 0x1b, then supplies
-                 * the eighth bit through the following TMS command's bit 7. */
-                if (jtag_cmd == 0x1b && mpsse_shortlen_initial == 7) {
-                    mpsse_gowin_ir_low7 = data & 0x7fU;
-                    mpsse_gowin_ir_pending = true;
-                }
-#endif
 
                 usb_tx_data = 0;
 
@@ -754,46 +575,31 @@ process_next_mpsse_byte:
 
             case MPSSE_TRANSMIT_BIT_MSB:
                 data = jtag_rx_buffer[jtag_rx_pos];
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-                if (mpsse_gowin_program_active && jtag_cmd == 0x13 &&
-                    mpsse_shortlen_initial == 7) {
-                    if (mpsse_gowin_program_word_stage == 3) {
-                        mpsse_gowin_program_word[3] = data;
-                        mpsse_gowin_program_word_stage = 4;
-                        suppress_gpio = true;
-                    } else {
-                        mpsse_gowin_program_active = false;
-                        mpsse_gowin_program_word_stage = 0;
-                    }
-                }
-#endif
 
-                if (!suppress_gpio) {
-                    do {
-                    //SCK_LOW;
-                        pio[2] &= ~(1 << TCK_PIN);
-
-                        MPSSE_DELAY_LOW();
-
-                        if (data & 0x80) {
-                        //MOSI_HIGH;
-                            pio[2] |= (1 << TDI_PIN);
-                        } else {
-                        //MOSI_LOW;
-                            pio[2] &= ~(1 << TDI_PIN);
-                        }
-
-                        MPSSE_MSB_DATA_SETUP_DELAY();
-
-                        data <<= 1;
-                    //SCK_HIGH;
-                        pio[2] |= (1 << TCK_PIN);
-                        MPSSE_DELAY_HIGH();
-                    } while ((mpsse_shortlen--) > 0);
-
-                    //SCK_LOW;
+                do {
+                //SCK_LOW;
                     pio[2] &= ~(1 << TCK_PIN);
-                }
+
+                    MPSSE_DELAY_LOW();
+
+                    if (data & 0x80) {
+                    //MOSI_HIGH;
+                        pio[2] |= (1 << TDI_PIN);
+                    } else {
+                    //MOSI_LOW;
+                        pio[2] &= ~(1 << TDI_PIN);
+                    }
+
+                    MPSSE_MSB_DATA_SETUP_DELAY();
+
+                    data <<= 1;
+                //SCK_HIGH;
+                    pio[2] |= (1 << TCK_PIN);
+                    MPSSE_DELAY_HIGH();
+                } while ((mpsse_shortlen--) > 0);
+
+                //SCK_LOW;
+                pio[2] &= ~(1 << TCK_PIN);
 
                 mpsse_status = MPSSE_IDLE;
                 jtag_rx_pos++;
@@ -810,28 +616,6 @@ process_next_mpsse_byte:
             case MPSSE_TMS_OUT:
                 //__asm volatile ("nop":::"memory");
                 data = jtag_rx_buffer[jtag_rx_pos];
-#if MPSSE_GOWIN_PROGRAM_DR32_COALESCE
-                if (mpsse_gowin_ir_pending) {
-                    if (mpsse_shortlen_initial == 1) {
-                        uint8_t instruction =
-                            mpsse_gowin_ir_low7 | (data & 0x80U);
-                        /* A new programming session starts at a clean word. */
-                        mpsse_gowin_program_active = (instruction == 0x71U);
-                        mpsse_gowin_program_word_stage = 0;
-                    }
-                    mpsse_gowin_ir_pending = false;
-                }
-
-                if (mpsse_gowin_program_active && jtag_cmd == 0x4b &&
-                    mpsse_shortlen_initial == 1 &&
-                    mpsse_gowin_program_word_stage == 4) {
-                    mpsse_gowin_clock_program_dr32(pio, data);
-                    mpsse_gowin_program_word_stage = 0;
-                    mpsse_status = MPSSE_IDLE;
-                    jtag_rx_pos++;
-                    break;
-                }
-#endif
                 if (data & 0x80) {
                     //TDI_HIGH;
                     pio[2] |= 1 << TDI_PIN;
@@ -903,15 +687,8 @@ process_next_mpsse_byte:
  #endif
         if (jtag_rx_pos >= jtag_rx_len) {
             jtag_received_flag = false;
-#if MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-            jtag_rx_len = 0;
-            mpsse_gowin_rx_ready = false;
-#endif
             usbd_ep_read(0x02, NULL, 0, NULL);
         }
     }
-#if MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH
-    mpsse_gowin_rx_processing = false;
-#endif
     cpu_global_irq_enable();
 }
