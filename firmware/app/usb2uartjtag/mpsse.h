@@ -33,6 +33,9 @@ enum mpsse_phase {
     MPSSE_BYTES_DATA,
     MPSSE_BITS_LEN,
     MPSSE_BITS_DATA,
+    MPSSE_CLOCK_BITS_LEN,
+    MPSSE_CLOCK_BYTES_LEN_L,
+    MPSSE_CLOCK_BYTES_LEN_H,
 };
 
 struct mpsse {

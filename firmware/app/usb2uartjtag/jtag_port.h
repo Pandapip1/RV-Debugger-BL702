@@ -46,4 +46,7 @@ uint8_t jtag_port_shift_bits(bool lsb_first, uint8_t tdi, uint32_t nbits);
  */
 uint8_t jtag_port_shift_tms(uint8_t tms, uint32_t nbits);
 
+/* n TCK cycles with TDI and TMS unchanged. */
+void jtag_port_clock(uint32_t n);
+
 #endif

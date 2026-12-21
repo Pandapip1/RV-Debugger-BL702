@@ -199,6 +199,28 @@ static int test_read_64k(void)
     return read_bypass(65536);
 }
 
+/* 0x8e clocks n+1 times, 0x8f (n+1)*8 times, with TDI and TMS unchanged. */
+static int test_clock_only(void)
+{
+    struct stream s = { 0 };
+
+    sim_reset();
+    tap_reset(&s);
+    PUT(&s, 0x4b, 0x00, 0x80); /* stay in Run-Test/Idle, TDI high */
+    sim_run(s.buf, s.len, 0);
+    uint64_t before = sim.tck_cycles;
+    s.len = 0;
+    PUT(&s, 0x8e, 0x06, 0x8f, 0x01, 0x00, 0x81, 0x87);
+    sim_run(s.buf, s.len, 1);
+
+    CHECK(sim.tck_cycles - before == 7 + 16, "%llu clocks, want 23",
+          (unsigned long long)(sim.tck_cycles - before));
+    CHECK(!sim.tms && sim.tdi, "TMS %d TDI %d after the clocks, want 0 1", sim.tms, sim.tdi);
+    CHECK(sim.in_len == 1, "got %zu response bytes, want 1 (the 0x81 answer)", sim.in_len);
+    free(s.buf);
+    return 0;
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -212,6 +234,7 @@ static const struct test tests[] = {
     { "write_64k_leading_zero", test_write_64k_leading_zero },
     { "read_16k", test_read_16k },
     { "read_64k", test_read_64k },
+    { "clock_only", test_clock_only },
 };
 
 int main(void)

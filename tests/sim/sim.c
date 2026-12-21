@@ -161,6 +161,13 @@ uint8_t jtag_port_shift_tms(uint8_t tms, uint32_t nbits)
     return in;
 }
 
+void jtag_port_clock(uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        clock_pin(sim.tms, sim.tdi);
+    }
+}
+
 /* ---- the USB device side the firmware calls ---- */
 
 void cpu_global_irq_disable(void)

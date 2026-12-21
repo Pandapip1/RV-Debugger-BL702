@@ -46,6 +46,8 @@ enum opcode_kind {
     OPCODE_READ_PINS,
     OPCODE_SHIFT_BYTES,
     OPCODE_SHIFT_BITS,
+    OPCODE_CLOCK_BITS,
+    OPCODE_CLOCK_BYTES,
     OPCODE_BAD,
 };
 
@@ -94,6 +96,12 @@ static enum opcode_kind classify(uint8_t opcode)
         case 0x17:
             return OPCODE_SHIFT_BITS;
 
+        case 0x8e: /* clock n+1 bits, no data */
+            return OPCODE_CLOCK_BITS;
+
+        case 0x8f: /* clock (n+1)*8 bits, no data */
+            return OPCODE_CLOCK_BYTES;
+
         default:
             return OPCODE_BAD;
     }
@@ -135,6 +143,14 @@ static void start_opcode(struct mpsse *m, uint8_t opcode)
 
         case OPCODE_SHIFT_BITS:
             m->phase = MPSSE_BITS_LEN;
+            break;
+
+        case OPCODE_CLOCK_BITS:
+            m->phase = MPSSE_CLOCK_BITS_LEN;
+            break;
+
+        case OPCODE_CLOCK_BYTES:
+            m->phase = MPSSE_CLOCK_BYTES_LEN_L;
             break;
 
         case OPCODE_BAD: /* bad command: 0xfa, then the opcode */
@@ -236,6 +252,22 @@ uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
             case MPSSE_BITS_LEN:
                 m->count = (uint32_t)in[pos++] + 1;
                 m->phase = MPSSE_BITS_DATA;
+                break;
+
+            case MPSSE_CLOCK_BITS_LEN:
+                jtag_port_clock((uint32_t)in[pos++] + 1);
+                m->phase = MPSSE_OPCODE;
+                break;
+
+            case MPSSE_CLOCK_BYTES_LEN_L:
+                m->count = in[pos++];
+                m->phase = MPSSE_CLOCK_BYTES_LEN_H;
+                break;
+
+            case MPSSE_CLOCK_BYTES_LEN_H:
+                m->count |= (uint32_t)in[pos++] << 8;
+                jtag_port_clock((m->count + 1) * 8);
+                m->phase = MPSSE_OPCODE;
                 break;
 
             case MPSSE_BITS_DATA:
