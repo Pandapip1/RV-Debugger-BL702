@@ -163,6 +163,42 @@ static int test_write_64k_leading_zero(void)
     return write_only_data(65536, 0x00);
 }
 
+/* A long read through BYPASS: every TDO byte comes back, delayed one bit.
+ * OpenOCD reads its whole 16 KiB bitstream command back like this. */
+static int read_bypass(size_t n)
+{
+    struct stream s = { 0 };
+    uint8_t *data = pattern(n, (uint32_t)n + 1);
+
+    sim_reset();
+    tap_reset(&s);
+    load_ir(&s, SIM_IR_BYPASS);
+    enter_shift_dr(&s);
+    shift_bytes(&s, 0x39, data, n);
+    leave_shift_dr(&s);
+    sim_run(s.buf, s.len, n);
+
+    CHECK(sim.in_len == n, "got %zu response bytes, want %zu", sim.in_len, n);
+    for (size_t i = 0; i < n * 8; i++) {
+        int want = i == 0 ? 0 : (data[(i - 1) / 8] >> ((i - 1) % 8)) & 1;
+        int got = (sim.in[i / 8] >> (i % 8)) & 1;
+        CHECK(got == want, "TDO bit %zu is %d, want %d", i, got, want);
+    }
+    free(data);
+    free(s.buf);
+    return 0;
+}
+
+static int test_read_16k(void)
+{
+    return read_bypass(16384);
+}
+
+static int test_read_64k(void)
+{
+    return read_bypass(65536);
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -174,6 +210,8 @@ static const struct test tests[] = {
     { "write_2001_bytes", test_write_2001_bytes },
     { "write_16k_leading_zero", test_write_16k_leading_zero },
     { "write_64k_leading_zero", test_write_64k_leading_zero },
+    { "read_16k", test_read_16k },
+    { "read_64k", test_read_64k },
 };
 
 int main(void)

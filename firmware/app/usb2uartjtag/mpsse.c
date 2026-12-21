@@ -40,22 +40,26 @@ static void respond_byte(uint8_t data)
     mpsse_respond(&data, 1);
 }
 
-static void start_opcode(struct mpsse *m, uint8_t opcode)
-{
-    m->opcode = opcode;
+enum opcode_kind {
+    OPCODE_NO_ARGS,
+    OPCODE_TWO_ARGS,
+    OPCODE_READ_PINS,
+    OPCODE_SHIFT_BYTES,
+    OPCODE_SHIFT_BITS,
+    OPCODE_BAD,
+};
 
+static enum opcode_kind classify(uint8_t opcode)
+{
     switch (opcode) {
         case 0x80:
         case 0x82: /* set data bits: the JTAG pins are fixed by the board */
         case 0x86: /* clock divisor */
-            m->count = 2;
-            m->phase = MPSSE_ARGS;
-            break;
+            return OPCODE_TWO_ARGS;
 
         case 0x81:
         case 0x83: /* read data bits */
-            respond_byte(opcode - 0x80);
-            break;
+            return OPCODE_READ_PINS;
 
         case 0x84:
         case 0x85: /* loopback */
@@ -66,7 +70,7 @@ static void start_opcode(struct mpsse *m, uint8_t opcode)
         case 0x8d: /* disable 3-phase clocking */
         case 0x96: /* enable adaptive clocking */
         case 0x97: /* disable adaptive clocking */
-            break;
+            return OPCODE_NO_ARGS;
 
         case 0x19:
         case 0x1d:
@@ -76,8 +80,7 @@ static void start_opcode(struct mpsse *m, uint8_t opcode)
         case 0x15:
         case 0x31:
         case 0x35:
-            m->phase = MPSSE_BYTES_LEN_L;
-            break;
+            return OPCODE_SHIFT_BYTES;
 
         case 0x6b:
         case 0x6f:
@@ -89,10 +92,52 @@ static void start_opcode(struct mpsse *m, uint8_t opcode)
         case 0x1f:
         case 0x13:
         case 0x17:
+            return OPCODE_SHIFT_BITS;
+
+        default:
+            return OPCODE_BAD;
+    }
+}
+
+/* Response bytes a command answers with as soon as its opcode arrives. */
+static uint32_t opcode_response_len(uint8_t opcode)
+{
+    switch (classify(opcode)) {
+        case OPCODE_READ_PINS:
+            return 1;
+        case OPCODE_BAD:
+            return 2;
+        default:
+            return 0;
+    }
+}
+
+static void start_opcode(struct mpsse *m, uint8_t opcode)
+{
+    m->opcode = opcode;
+
+    switch (classify(opcode)) {
+        case OPCODE_NO_ARGS:
+            break;
+
+        case OPCODE_TWO_ARGS:
+            m->count = 2;
+            m->phase = MPSSE_ARGS;
+            break;
+
+        case OPCODE_READ_PINS:
+            respond_byte(opcode - 0x80);
+            break;
+
+        case OPCODE_SHIFT_BYTES:
+            m->phase = MPSSE_BYTES_LEN_L;
+            break;
+
+        case OPCODE_SHIFT_BITS:
             m->phase = MPSSE_BITS_LEN;
             break;
 
-        default: /* bad command: 0xfa, then the opcode */
+        case OPCODE_BAD: /* bad command: 0xfa, then the opcode */
             respond_byte(0xfa);
             respond_byte(opcode);
             break;
@@ -108,6 +153,15 @@ static uint32_t shift_bytes(struct mpsse *m, const uint8_t *in, uint32_t len)
 
     if (n > MPSSE_CHUNK) {
         n = MPSSE_CHUNK;
+    }
+    if (read) {
+        uint32_t space = mpsse_response_space();
+        if (n > space) {
+            n = space;
+        }
+        if (n == 0) {
+            return 0;
+        }
     }
     jtag_port_shift_bytes(lsb_first, in, read ? tdo : 0, n);
     if (read) {
@@ -146,6 +200,9 @@ uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
     while (pos < len) {
         switch (m->phase) {
             case MPSSE_OPCODE:
+                if (opcode_response_len(in[pos]) > mpsse_response_space()) {
+                    return pos;
+                }
                 start_opcode(m, in[pos++]);
                 break;
 
@@ -167,9 +224,14 @@ uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
                 m->phase = MPSSE_BYTES_DATA;
                 break;
 
-            case MPSSE_BYTES_DATA:
-                pos += shift_bytes(m, in + pos, len - pos);
+            case MPSSE_BYTES_DATA: {
+                uint32_t n = shift_bytes(m, in + pos, len - pos);
+                if (n == 0) {
+                    return pos;
+                }
+                pos += n;
                 break;
+            }
 
             case MPSSE_BITS_LEN:
                 m->count = (uint32_t)in[pos++] + 1;
@@ -177,6 +239,9 @@ uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
                 break;
 
             case MPSSE_BITS_DATA:
+                if ((m->opcode & MPSSE_DO_READ) && mpsse_response_space() == 0) {
+                    return pos;
+                }
                 shift_bits(m, in[pos++]);
                 break;
         }

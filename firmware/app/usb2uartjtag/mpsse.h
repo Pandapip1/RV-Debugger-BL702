@@ -45,11 +45,16 @@ void mpsse_init(struct mpsse *m);
 
 /*
  * Execute the command bytes in[0..len).  A command may span calls.
+ * Stops early, before a step whose response would not fit in
+ * mpsse_response_space(), as an FTDI stalls when its TX buffer is full.
  * Returns the number of bytes consumed.
  */
 uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len);
 
 /* Provided by the caller: queue response bytes for the host. */
 void mpsse_respond(const uint8_t *data, uint32_t len);
+
+/* Provided by the caller: how many response bytes can be queued now. */
+uint32_t mpsse_response_space(void);
 
 #endif

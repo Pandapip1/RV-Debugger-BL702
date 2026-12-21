@@ -34,6 +34,11 @@ void mpsse_respond(const uint8_t *data, uint32_t len)
     Ring_Buffer_Write(&jtag_tx_rb, data, len);
 }
 
+uint32_t mpsse_response_space(void)
+{
+    return Ring_Buffer_Get_Empty_Length(&jtag_tx_rb);
+}
+
 void jtag_ringbuffer_init(void)
 {
     memset(jtag_tx_buffer, 0, JTAG_TX_BUFFER_SIZE);
@@ -71,9 +76,7 @@ void usbd_cdc_jtag_out(uint8_t ep)
 extern uint16_t usb_dc_ftdi_send_from_ringbuffer(struct device *dev, Ring_Buffer_Type *rb, uint8_t ep);
 void usbd_cdc_jtag_in(uint8_t ep)
 {
-    if (!jtag_received_flag) {
-        usb_dc_ftdi_send_from_ringbuffer(usb_fs, &jtag_tx_rb, ep);
-    }
+    usb_dc_ftdi_send_from_ringbuffer(usb_fs, &jtag_tx_rb, ep);
 }
 
 ATTR_CLOCK_SECTION void jtag_process(void)
@@ -82,7 +85,9 @@ ATTR_CLOCK_SECTION void jtag_process(void)
         return;
     }
 
-    /* Execute the whole USB packet without interruption. */
+    /* Execute the USB packet without interruption, up to the first response
+     * that does not fit; the IN endpoint drains the ring meanwhile and the
+     * OUT endpoint stays NAKed until the packet is consumed. */
     cpu_global_irq_disable();
     jtag_rx_pos += mpsse_execute(&mpsse, jtag_rx_buffer + jtag_rx_pos,
                                  jtag_rx_len - jtag_rx_pos);
