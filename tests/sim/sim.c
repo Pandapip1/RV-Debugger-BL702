@@ -161,6 +161,11 @@ uint8_t jtag_port_shift_tms(uint8_t tms, uint32_t nbits)
     return in;
 }
 
+void jtag_port_set_frequency(uint32_t hz)
+{
+    sim.tck_hz = hz;
+}
+
 void jtag_port_clock(uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {

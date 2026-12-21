@@ -19,7 +19,9 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
+#include "hal_clock.h"
 #include "hal_gpio.h"
+#include "risc-v/Core/Include/riscv_encoding.h"
 #include "io_cfg.h"
 #include "jtag_port.h"
 
@@ -31,6 +33,30 @@
 #define TDI_SET(b) ((b) ? (GPIO_OUT |= (1 << TDI_PIN)) : (GPIO_OUT &= ~(1 << TDI_PIN)))
 #define TMS_SET(b) ((b) ? (GPIO_OUT |= (1 << TMS_PIN)) : (GPIO_OUT &= ~(1 << TMS_PIN)))
 #define TDO()      ((GPIO_IN >> TDO_PIN) & 1)
+
+/* TCK half period in CPU cycles, rounded up so TCK is never faster than
+ * asked.  Each edge waits for its deadline on the cycle counter, so the
+ * time spent in the loop itself does not add to the period. */
+static uint32_t half_period;
+static uint32_t deadline;
+
+static inline void edges_start(void)
+{
+    deadline = read_csr(mcycle);
+}
+
+static inline void wait_half_period(void)
+{
+    deadline += half_period;
+    while ((int32_t)(read_csr(mcycle) - deadline) < 0) {
+    }
+}
+
+void jtag_port_set_frequency(uint32_t hz)
+{
+    uint32_t cpu_hz = system_clock_get(SYSTEM_CLOCK_FCLK);
+    half_period = (cpu_hz + 2 * hz - 1) / (2 * hz);
+}
 
 void jtag_port_init(void)
 {
@@ -48,12 +74,16 @@ static inline uint32_t clock_bit(uint32_t tdi)
 {
     TCK_LOW();
     TDI_SET(tdi);
+    wait_half_period();
     TCK_HIGH();
-    return TDO();
+    uint32_t tdo = TDO();
+    wait_half_period();
+    return tdo;
 }
 
 void jtag_port_shift_bytes(bool lsb_first, const uint8_t *tdi, uint8_t *tdo, uint32_t n)
 {
+    edges_start();
     for (uint32_t i = 0; i < n; i++) {
         uint8_t out = tdi[i];
         uint8_t in = 0;
@@ -67,18 +97,19 @@ void jtag_port_shift_bytes(bool lsb_first, const uint8_t *tdi, uint8_t *tdo, uin
                 out <<= 1;
             }
         }
-        TCK_LOW();
 
         if (tdo) {
             tdo[i] = in;
         }
     }
+    TCK_LOW();
 }
 
 uint8_t jtag_port_shift_bits(bool lsb_first, uint8_t tdi, uint32_t nbits)
 {
     uint8_t in = 0;
 
+    edges_start();
     for (uint32_t bit = 0; bit < nbits; bit++) {
         if (lsb_first) {
             in = (in >> 1) | (clock_bit(tdi & 0x01) << 7);
@@ -98,12 +129,15 @@ uint8_t jtag_port_shift_tms(uint8_t tms, uint32_t nbits)
     uint8_t in = 0;
 
     TDI_SET(tms & 0x80);
+    edges_start();
     for (uint32_t bit = 0; bit < nbits; bit++) {
         TCK_LOW();
         TMS_SET(tms & 0x01);
         tms >>= 1;
+        wait_half_period();
         TCK_HIGH();
         in = (in >> 1) | (TDO() << 7);
+        wait_half_period();
     }
     TCK_LOW();
 
@@ -112,9 +146,12 @@ uint8_t jtag_port_shift_tms(uint8_t tms, uint32_t nbits)
 
 void jtag_port_clock(uint32_t n)
 {
+    edges_start();
     for (uint32_t i = 0; i < n; i++) {
         TCK_LOW();
+        wait_half_period();
         TCK_HIGH();
+        wait_half_period();
     }
     TCK_LOW();
 }

@@ -31,6 +31,9 @@
  */
 void jtag_port_init(void);
 
+/* TCK frequency for the operations that follow, in Hz. */
+void jtag_port_set_frequency(uint32_t hz);
+
 /* Shift n whole bytes on TDI; tdo receives TDO bytes, or is NULL. */
 void jtag_port_shift_bytes(bool lsb_first, const uint8_t *tdi, uint8_t *tdo, uint32_t n);
 

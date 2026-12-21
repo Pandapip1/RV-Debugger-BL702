@@ -35,6 +35,7 @@ struct sim {
     bool tms;
     bool tdi;
     uint64_t tck_cycles;
+    uint32_t tck_hz;
 
     const uint8_t *out;
     size_t out_len;

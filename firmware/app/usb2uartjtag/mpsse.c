@@ -28,11 +28,25 @@
 
 #define MPSSE_CHUNK 64
 
+/* Master clock with divide-by-5 on (FT2232D, and FT2232H after reset) and
+ * off (FT2232H); TCK = master / (2 * (1 + divisor)). */
+#define MPSSE_MASTER_CLOCK_DIV5 12000000u
+#define MPSSE_MASTER_CLOCK      60000000u
+
+static void update_tck(const struct mpsse *m)
+{
+    uint32_t master = m->divide_by_5 ? MPSSE_MASTER_CLOCK_DIV5 : MPSSE_MASTER_CLOCK;
+    jtag_port_set_frequency(master / (2u * (1u + m->divisor)));
+}
+
 void mpsse_init(struct mpsse *m)
 {
     m->phase = MPSSE_OPCODE;
     m->opcode = 0;
     m->count = 0;
+    m->divisor = 0;
+    m->divide_by_5 = true;
+    update_tck(m);
 }
 
 static void respond_byte(uint8_t data)
@@ -43,6 +57,9 @@ static void respond_byte(uint8_t data)
 enum opcode_kind {
     OPCODE_NO_ARGS,
     OPCODE_TWO_ARGS,
+    OPCODE_SET_DIVISOR,
+    OPCODE_DIVIDE_BY_5_OFF,
+    OPCODE_DIVIDE_BY_5_ON,
     OPCODE_READ_PINS,
     OPCODE_SHIFT_BYTES,
     OPCODE_SHIFT_BITS,
@@ -56,8 +73,16 @@ static enum opcode_kind classify(uint8_t opcode)
     switch (opcode) {
         case 0x80:
         case 0x82: /* set data bits: the JTAG pins are fixed by the board */
-        case 0x86: /* clock divisor */
             return OPCODE_TWO_ARGS;
+
+        case 0x86: /* clock divisor */
+            return OPCODE_SET_DIVISOR;
+
+        case 0x8a: /* disable clock divide by 5 */
+            return OPCODE_DIVIDE_BY_5_OFF;
+
+        case 0x8b: /* enable clock divide by 5 */
+            return OPCODE_DIVIDE_BY_5_ON;
 
         case 0x81:
         case 0x83: /* read data bits */
@@ -66,8 +91,6 @@ static enum opcode_kind classify(uint8_t opcode)
         case 0x84:
         case 0x85: /* loopback */
         case 0x87: /* send immediate */
-        case 0x8a: /* disable clock divide by 5 */
-        case 0x8b: /* enable clock divide by 5 */
         case 0x8c: /* enable 3-phase clocking */
         case 0x8d: /* disable 3-phase clocking */
         case 0x96: /* enable adaptive clocking */
@@ -131,6 +154,20 @@ static void start_opcode(struct mpsse *m, uint8_t opcode)
         case OPCODE_TWO_ARGS:
             m->count = 2;
             m->phase = MPSSE_ARGS;
+            break;
+
+        case OPCODE_SET_DIVISOR:
+            m->phase = MPSSE_DIVISOR_L;
+            break;
+
+        case OPCODE_DIVIDE_BY_5_OFF:
+            m->divide_by_5 = false;
+            update_tck(m);
+            break;
+
+        case OPCODE_DIVIDE_BY_5_ON:
+            m->divide_by_5 = true;
+            update_tck(m);
             break;
 
         case OPCODE_READ_PINS:
@@ -227,6 +264,17 @@ uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
                 if (--m->count == 0) {
                     m->phase = MPSSE_OPCODE;
                 }
+                break;
+
+            case MPSSE_DIVISOR_L:
+                m->divisor = in[pos++];
+                m->phase = MPSSE_DIVISOR_H;
+                break;
+
+            case MPSSE_DIVISOR_H:
+                m->divisor |= (uint16_t)(in[pos++] << 8);
+                update_tck(m);
+                m->phase = MPSSE_OPCODE;
                 break;
 
             case MPSSE_BYTES_LEN_L:

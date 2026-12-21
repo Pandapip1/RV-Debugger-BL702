@@ -28,6 +28,8 @@
 enum mpsse_phase {
     MPSSE_OPCODE,
     MPSSE_ARGS,
+    MPSSE_DIVISOR_L,
+    MPSSE_DIVISOR_H,
     MPSSE_BYTES_LEN_L,
     MPSSE_BYTES_LEN_H,
     MPSSE_BYTES_DATA,
@@ -42,6 +44,8 @@ struct mpsse {
     enum mpsse_phase phase;
     uint8_t opcode;
     uint32_t count;
+    uint16_t divisor;
+    bool divide_by_5;
 };
 
 void mpsse_init(struct mpsse *m);

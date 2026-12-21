@@ -221,6 +221,41 @@ static int test_clock_only(void)
     return 0;
 }
 
+static int tck_after(const uint8_t *cmd, size_t len, uint32_t want)
+{
+    struct stream s = { 0 };
+
+    sim_reset();
+    put(&s, cmd, len);
+    sim_run(s.buf, s.len, 0);
+    CHECK(sim.tck_hz == want, "TCK %u Hz, want %u Hz", sim.tck_hz, want);
+    free(s.buf);
+    return 0;
+}
+
+/* TCK = 6 MHz / (1 + divisor) with divide-by-5 on (the reset state, and
+ * all an FT2232D has), 30 MHz / (1 + divisor) with it off. */
+static int test_tck_rate(void)
+{
+    static const uint8_t reset[] = { 0x87 };
+    static const uint8_t ocd_2mhz[] = { 0x86, 0x02, 0x00 };
+    static const uint8_t ofl_6mhz[] = { 0x86, 0x00, 0x00 };
+    static const uint8_t one_mhz[] = { 0x8b, 0x86, 0x05, 0x00 };
+    static const uint8_t gowin_2m5[] = { 0x8a, 0x97, 0x8d, 0x86, 0x0b, 0x00 };
+    static const uint8_t gowin_15m[] = { 0x8a, 0x97, 0x8d, 0x86, 0x01, 0x00 };
+    static const uint8_t div5_back_on[] = { 0x8a, 0x86, 0x0b, 0x00, 0x8b };
+    static const uint8_t slowest[] = { 0x86, 0xff, 0xff };
+
+    return tck_after(reset, sizeof(reset), 6000000) ||
+           tck_after(ocd_2mhz, sizeof(ocd_2mhz), 2000000) ||
+           tck_after(ofl_6mhz, sizeof(ofl_6mhz), 6000000) ||
+           tck_after(one_mhz, sizeof(one_mhz), 1000000) ||
+           tck_after(gowin_2m5, sizeof(gowin_2m5), 2500000) ||
+           tck_after(gowin_15m, sizeof(gowin_15m), 15000000) ||
+           tck_after(div5_back_on, sizeof(div5_back_on), 500000) ||
+           tck_after(slowest, sizeof(slowest), 91);
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -235,6 +270,7 @@ static const struct test tests[] = {
     { "read_16k", test_read_16k },
     { "read_64k", test_read_64k },
     { "clock_only", test_clock_only },
+    { "tck_rate", test_tck_rate },
 };
 
 int main(void)
