@@ -1,3 +1,4 @@
 [submodule "firmware/bl_mcu_sdk"]
 	path = firmware/bl_mcu_sdk
-	url = https://github.com/sipeed/bl_mcu_sdk.git
+	url = https://github.com/Pandapip1/bl_mcu_sdk.git
+	branch = ours-1k
