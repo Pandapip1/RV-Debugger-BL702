@@ -4,6 +4,8 @@ set(TARGET_REQUIRED_SRCS ${BSP_COMMON_DIR}/usb/usb_dc.c
                         ${CMAKE_CURRENT_LIST_DIR}/usbd_ftdi.c
                         ${CMAKE_CURRENT_LIST_DIR}/uart_interface.c
                         ${CMAKE_CURRENT_LIST_DIR}/jtag_process.c
+                        ${CMAKE_CURRENT_LIST_DIR}/mpsse.c
+                        ${CMAKE_CURRENT_LIST_DIR}/jtag_port_gpio.c
                         ${CMAKE_CURRENT_LIST_DIR}/usb_descriptor.c)
 set(mains main.c)
 generate_bin()

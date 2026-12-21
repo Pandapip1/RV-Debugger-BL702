@@ -1,0 +1,214 @@
+/**
+ * @file mpsse.c
+ * @brief FTDI MPSSE command engine
+ *
+ * Copyright (c) 2021 Sipeed team
+ *
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to you under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+ * License for the specific language governing permissions and limitations
+ * under the License.
+ */
+#include "mpsse.h"
+#include "jtag_port.h"
+
+/* Opcode bits, FTDI AN_108. */
+#define MPSSE_LSB_FIRST (1 << 3)
+#define MPSSE_DO_READ   (1 << 5)
+
+/* Gowin's embedded-flash erase is encoded as 18,750 zero bytes at 1 MHz.
+ * Emit the requested 150,000 TCK pulses as one uninterrupted transaction;
+ * processing the bytes separately inserts USB scheduling gaps and the FPGA
+ * does not accept the erase sequence. */
+#define MPSSE_LONG_CLOCK_MIN_BYTES 8000
+#define MPSSE_GOWIN_ERASE_CLOCKS   150000
+
+#define MPSSE_CHUNK 64
+
+void mpsse_init(struct mpsse *m)
+{
+    m->phase = MPSSE_OPCODE;
+    m->opcode = 0;
+    m->count = 0;
+    m->long_clock_candidate = false;
+    m->long_clock_skip = false;
+}
+
+static void respond_byte(uint8_t data)
+{
+    mpsse_respond(&data, 1);
+}
+
+static void start_opcode(struct mpsse *m, uint8_t opcode)
+{
+    m->opcode = opcode;
+
+    switch (opcode) {
+        case 0x80:
+        case 0x82: /* set data bits: the JTAG pins are fixed by the board */
+        case 0x86: /* clock divisor */
+            m->count = 2;
+            m->phase = MPSSE_ARGS;
+            break;
+
+        case 0x81:
+        case 0x83: /* read data bits */
+            respond_byte(opcode - 0x80);
+            break;
+
+        case 0x84:
+        case 0x85: /* loopback */
+        case 0x87: /* send immediate */
+        case 0x8a: /* disable clock divide by 5 */
+        case 0x8b: /* enable clock divide by 5 */
+        case 0x8c: /* enable 3-phase clocking */
+        case 0x8d: /* disable 3-phase clocking */
+        case 0x96: /* enable adaptive clocking */
+        case 0x97: /* disable adaptive clocking */
+            break;
+
+        case 0x19:
+        case 0x1d:
+        case 0x39:
+        case 0x3d:
+        case 0x11:
+        case 0x15:
+        case 0x31:
+        case 0x35:
+            m->phase = MPSSE_BYTES_LEN_L;
+            break;
+
+        case 0x6b:
+        case 0x6f:
+        case 0x4b:
+        case 0x4f:
+        case 0x3b:
+        case 0x3f:
+        case 0x1b:
+        case 0x1f:
+        case 0x13:
+        case 0x17:
+            m->phase = MPSSE_BITS_LEN;
+            break;
+
+        default: /* bad command: 0xfa, then the opcode */
+            respond_byte(0xfa);
+            respond_byte(opcode);
+            break;
+    }
+}
+
+static uint32_t shift_bytes(struct mpsse *m, const uint8_t *in, uint32_t len)
+{
+    bool lsb_first = (m->opcode & MPSSE_LSB_FIRST) != 0;
+    bool read = (m->opcode & MPSSE_DO_READ) != 0;
+    uint32_t n = len < m->count ? len : m->count;
+    uint8_t tdo[MPSSE_CHUNK];
+
+    if (m->long_clock_candidate) {
+        m->long_clock_candidate = false;
+        if (in[0] == 0) {
+            m->long_clock_skip = true;
+            jtag_port_clocks(MPSSE_GOWIN_ERASE_CLOCKS);
+        }
+    }
+    if (m->long_clock_skip) {
+        m->count -= n;
+        if (m->count == 0) {
+            m->long_clock_skip = false;
+            m->phase = MPSSE_OPCODE;
+        }
+        return n;
+    }
+
+    if (n > MPSSE_CHUNK) {
+        n = MPSSE_CHUNK;
+    }
+    jtag_port_shift_bytes(lsb_first, in, read ? tdo : 0, n);
+    if (read) {
+        mpsse_respond(tdo, n);
+    }
+    m->count -= n;
+    if (m->count == 0) {
+        m->phase = MPSSE_OPCODE;
+    }
+    return n;
+}
+
+static void shift_bits(struct mpsse *m, uint8_t data)
+{
+    uint8_t opcode = m->opcode;
+    uint8_t tdo;
+
+    if (opcode & 0x40) {
+        tdo = jtag_port_shift_tms(data, m->count);
+    } else if (opcode & MPSSE_LSB_FIRST) {
+        tdo = jtag_port_shift_bits(true, data, m->count);
+    } else {
+        tdo = jtag_port_shift_bits(false, data, m->count);
+    }
+
+    if (opcode & MPSSE_DO_READ) {
+        respond_byte(tdo);
+    }
+    m->phase = MPSSE_OPCODE;
+}
+
+uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
+{
+    uint32_t pos = 0;
+
+    while (pos < len) {
+        switch (m->phase) {
+            case MPSSE_OPCODE:
+                start_opcode(m, in[pos++]);
+                break;
+
+            case MPSSE_ARGS:
+                pos++;
+                if (--m->count == 0) {
+                    m->phase = MPSSE_OPCODE;
+                }
+                break;
+
+            case MPSSE_BYTES_LEN_L:
+                m->count = in[pos++];
+                m->phase = MPSSE_BYTES_LEN_H;
+                break;
+
+            case MPSSE_BYTES_LEN_H:
+                m->count |= (uint32_t)in[pos++] << 8;
+                m->count++;
+                m->long_clock_candidate = (m->opcode & MPSSE_DO_READ) == 0 &&
+                                          m->count >= MPSSE_LONG_CLOCK_MIN_BYTES;
+                m->long_clock_skip = false;
+                m->phase = MPSSE_BYTES_DATA;
+                break;
+
+            case MPSSE_BYTES_DATA:
+                pos += shift_bytes(m, in + pos, len - pos);
+                break;
+
+            case MPSSE_BITS_LEN:
+                m->count = (uint32_t)in[pos++] + 1;
+                m->phase = MPSSE_BITS_DATA;
+                break;
+
+            case MPSSE_BITS_DATA:
+                shift_bits(m, in[pos++]);
+                break;
+        }
+    }
+
+    return pos;
+}

@@ -47,7 +47,7 @@ JTAG:
 extern struct device* usb_dc_init(void);
 extern void jtag_process(void);
 extern void jtag_ringbuffer_init(void);
-extern void jtag_gpio_init(void);
+extern void jtag_port_init(void);
 extern void usbd_cdc_jtag_out(uint8_t ep);
 extern void usbd_cdc_jtag_in(uint8_t ep);
 
@@ -355,7 +355,7 @@ int main(void)
 	led_set(1, 1);	//led1 for Power indication
 #endif
     jtag_ringbuffer_init();
-    jtag_gpio_init();
+    jtag_port_init();
     MSG("[usb2uartjtag] uart+jtag initialized\r\n");
     EF_Ctrl_Read_Chip_ID(chipid);
     // bflb_platform_dump(chipid,8);
