@@ -39,8 +39,6 @@ struct mpsse {
     enum mpsse_phase phase;
     uint8_t opcode;
     uint32_t count;
-    bool long_clock_candidate;
-    bool long_clock_skip;
 };
 
 void mpsse_init(struct mpsse *m);

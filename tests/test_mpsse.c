@@ -151,6 +151,18 @@ static int test_write_2001_bytes(void)
     return write_only_data(2001, 0xa5);
 }
 
+/* OpenOCD sends bitstreams in data commands of up to 16 KiB; Gowin's own
+ * programmer sends up to 64 KiB.  All of it is data. */
+static int test_write_16k_leading_zero(void)
+{
+    return write_only_data(16384, 0x00);
+}
+
+static int test_write_64k_leading_zero(void)
+{
+    return write_only_data(65536, 0x00);
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -160,6 +172,8 @@ static const struct test tests[] = {
     { "idcode", test_idcode },
     { "bad_opcode", test_bad_opcode },
     { "write_2001_bytes", test_write_2001_bytes },
+    { "write_16k_leading_zero", test_write_16k_leading_zero },
+    { "write_64k_leading_zero", test_write_64k_leading_zero },
 };
 
 int main(void)

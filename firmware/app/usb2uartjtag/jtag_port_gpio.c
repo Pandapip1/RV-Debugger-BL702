@@ -32,8 +32,6 @@
 #define TMS_SET(b) ((b) ? (GPIO_OUT |= (1 << TMS_PIN)) : (GPIO_OUT &= ~(1 << TMS_PIN)))
 #define TDO()      ((GPIO_IN >> TDO_PIN) & 1)
 
-#define IDLE_CLOCK_HALF_NOPS 2
-
 void jtag_port_init(void)
 {
     gpio_set_mode(TMS_PIN, GPIO_OUTPUT_MODE);
@@ -110,21 +108,4 @@ uint8_t jtag_port_shift_tms(uint8_t tms, uint32_t nbits)
     TCK_LOW();
 
     return in;
-}
-
-void jtag_port_clocks(uint32_t n)
-{
-    TMS_SET(0);
-    TDI_SET(0);
-    for (uint32_t i = 0; i < n; i++) {
-        TCK_LOW();
-        for (volatile uint32_t delay = 0; delay < IDLE_CLOCK_HALF_NOPS; delay++) {
-            __asm volatile("nop" ::: "memory");
-        }
-        TCK_HIGH();
-        for (volatile uint32_t delay = 0; delay < IDLE_CLOCK_HALF_NOPS; delay++) {
-            __asm volatile("nop" ::: "memory");
-        }
-    }
-    TCK_LOW();
 }

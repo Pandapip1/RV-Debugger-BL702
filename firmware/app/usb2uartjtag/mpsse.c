@@ -26,13 +26,6 @@
 #define MPSSE_LSB_FIRST (1 << 3)
 #define MPSSE_DO_READ   (1 << 5)
 
-/* Gowin's embedded-flash erase is encoded as 18,750 zero bytes at 1 MHz.
- * Emit the requested 150,000 TCK pulses as one uninterrupted transaction;
- * processing the bytes separately inserts USB scheduling gaps and the FPGA
- * does not accept the erase sequence. */
-#define MPSSE_LONG_CLOCK_MIN_BYTES 8000
-#define MPSSE_GOWIN_ERASE_CLOCKS   150000
-
 #define MPSSE_CHUNK 64
 
 void mpsse_init(struct mpsse *m)
@@ -40,8 +33,6 @@ void mpsse_init(struct mpsse *m)
     m->phase = MPSSE_OPCODE;
     m->opcode = 0;
     m->count = 0;
-    m->long_clock_candidate = false;
-    m->long_clock_skip = false;
 }
 
 static void respond_byte(uint8_t data)
@@ -115,22 +106,6 @@ static uint32_t shift_bytes(struct mpsse *m, const uint8_t *in, uint32_t len)
     uint32_t n = len < m->count ? len : m->count;
     uint8_t tdo[MPSSE_CHUNK];
 
-    if (m->long_clock_candidate) {
-        m->long_clock_candidate = false;
-        if (in[0] == 0) {
-            m->long_clock_skip = true;
-            jtag_port_clocks(MPSSE_GOWIN_ERASE_CLOCKS);
-        }
-    }
-    if (m->long_clock_skip) {
-        m->count -= n;
-        if (m->count == 0) {
-            m->long_clock_skip = false;
-            m->phase = MPSSE_OPCODE;
-        }
-        return n;
-    }
-
     if (n > MPSSE_CHUNK) {
         n = MPSSE_CHUNK;
     }
@@ -189,9 +164,6 @@ uint32_t mpsse_execute(struct mpsse *m, const uint8_t *in, uint32_t len)
             case MPSSE_BYTES_LEN_H:
                 m->count |= (uint32_t)in[pos++] << 8;
                 m->count++;
-                m->long_clock_candidate = (m->opcode & MPSSE_DO_READ) == 0 &&
-                                          m->count >= MPSSE_LONG_CLOCK_MIN_BYTES;
-                m->long_clock_skip = false;
                 m->phase = MPSSE_BYTES_DATA;
                 break;
 
