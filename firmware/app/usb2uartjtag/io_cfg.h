@@ -1,6 +1,6 @@
 /**
  * @file io_cfg.h
- * @brief BL702 production-board wiring for Tang 4K and Tang Nano 9K
+ * @brief BL702 production-board wiring for Tang Nano 1K, Tang 4K and Tang Nano 9K
  *
  * Copyright (c) 2021 Sipeed team
  *
@@ -22,16 +22,30 @@
 #ifndef _IO_CFG_H
 #define _IO_CFG_H
 
-/* Both production boards route the FPGA soft UART through BL702 UART1. */
-#define UART_TXD_PIN                 GPIO_PIN_26
-#define UART_RXD_PIN                 GPIO_PIN_27
 #define UART1_HAS_MODEM_CONTROL      0
 #define LED_COUNT                    1
 
-#if defined(bl702_debugger_4k)
+#if defined(bl702_debugger_1k)
+
+/*
+ * Tang Nano 1K (Tang_Nano_6100 schematic), LED is active low.  The BL702
+ * has no UART to the FPGA on this board: channel B has no pins.
+ */
+#define TANG_NANO_1K                 1
+#define LED0_PIN                     GPIO_PIN_17
+
+/* BL702 -> GW1NZ JTAG, each through 22R. */
+#define TDI_PIN                      GPIO_PIN_0
+#define TDO_PIN                      GPIO_PIN_1
+#define TMS_PIN                      GPIO_PIN_2
+#define TCK_PIN                      GPIO_PIN_15
+
+#elif defined(bl702_debugger_4k)
 
 /* Tang 4K production board, LED is active low. */
 #define TANG_4K_PRODUCTION           1
+#define UART_TXD_PIN                 GPIO_PIN_26
+#define UART_RXD_PIN                 GPIO_PIN_27
 #define LED0_PIN                     GPIO_PIN_17
 
 /* BL702 -> Tang 4K JTAG. */
@@ -54,6 +68,8 @@
  * change boot strapping or the JTAG clock.
  */
 #define TANG_NANO_9K_3674_PRODUCTION 1
+#define UART_TXD_PIN                 GPIO_PIN_26
+#define UART_RXD_PIN                 GPIO_PIN_27
 
 /* D25/LED_STATE, active low; the production board has one BL702 LED. */
 #define LED0_PIN                    GPIO_PIN_24
