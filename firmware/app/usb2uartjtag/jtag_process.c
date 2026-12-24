@@ -3,6 +3,7 @@
 #include "usbd_ftdi.h"
 #include "ring_buffer.h"
 #include "mpsse.h"
+#include "ftdi_ep.h"
 
 #define JTAG_TX_BUFFER_SIZE (1 * 1024)
 #define JTAG_USB_MAX_PACKET_SIZE (64)
@@ -16,8 +17,6 @@ static volatile uint32_t jtag_rx_pos __attribute__((section(".tcm_data")));
 static volatile uint32_t jtag_received_flag __attribute__((section(".tcm_data"))) = false;
 
 static struct mpsse mpsse __attribute__((section(".tcm_data")));
-
-extern struct device *usb_fs;
 
 static void rb_lock(void)
 {
@@ -73,10 +72,9 @@ void usbd_cdc_jtag_out(uint8_t ep)
     }
 }
 
-extern uint16_t usb_dc_ftdi_send_from_ringbuffer(struct device *dev, Ring_Buffer_Type *rb, uint8_t ep);
 void usbd_cdc_jtag_in(uint8_t ep)
 {
-    usb_dc_ftdi_send_from_ringbuffer(usb_fs, &jtag_tx_rb, ep);
+    usb_dc_ftdi_send_from_ringbuffer(&jtag_tx_rb, ep);
 }
 
 ATTR_CLOCK_SECTION void jtag_process(void)

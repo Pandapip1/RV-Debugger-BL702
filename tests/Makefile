@@ -6,7 +6,7 @@ CC ?= cc
 CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Isim -I$(APP) -I$(SDK)/common/ring_buffer
 
 SRCS := test_mpsse.c sim/sim.c \
-	$(APP)/jtag_process.c $(APP)/mpsse.c \
+	$(APP)/jtag_process.c $(APP)/mpsse.c $(APP)/ftdi_ep.c \
 	$(SDK)/common/ring_buffer/ring_buffer.c
 
 all: test_mpsse

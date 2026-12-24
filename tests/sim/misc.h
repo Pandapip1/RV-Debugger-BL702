@@ -19,4 +19,7 @@ typedef enum {
 
 #define ARCH_MemCpy_Fast memcpy
 
+void memcopy_to_fifo(void *fifo_addr, uint8_t *data, uint32_t length);
+void fifocopy_to_mem(void *fifo_addr, uint8_t *data, uint32_t length);
+
 #endif

@@ -7,6 +7,13 @@
 #include "ring_buffer.h"
 #include "usbd_core.h"
 #include "usbd_ftdi.h"
+#include "hal_usb.h"
+#include "bl702_usb.h"
+#include "hal_mtimer.h"
+#include "ftdi_ep.h"
+
+#define SIM_FRAME_US 1000u
+#define SIM_LATENCY_TIMER_MS 16u
 
 struct sim sim;
 struct device *usb_fs;
@@ -216,17 +223,94 @@ static void in_append(const uint8_t *data, uint32_t len)
     sim.in_len += len;
 }
 
-/* One IN packet: two FTDI status bytes, up to 62 data bytes (host strips the status). */
-uint16_t usb_dc_ftdi_send_from_ringbuffer(struct device *dev, Ring_Buffer_Type *rb, uint8_t ep)
+/* ---- the USB controller's data endpoints ---- */
+
+static struct sim_ep *fifo_ep(void *fifo_addr, uint32_t first_off)
 {
-    uint8_t packet[62];
-    (void)dev;
-    if (ep != JTAG_IN_EP) {
+    uint32_t off = (uint32_t)(uintptr_t)fifo_addr - USB_BASE - first_off;
+    uint32_t idx = off / USB_EP_FIFO_STRIDE + 1;
+    if (off % USB_EP_FIFO_STRIDE || idx >= SIM_EPS) {
         abort();
     }
-    uint32_t n = Ring_Buffer_Read(rb, packet, sizeof(packet));
-    in_append(packet, n);
-    return 0;
+    return &sim.ep[idx];
+}
+
+BL_Sts_Type USB_Is_EPx_RDY_Free(USB_EP_ID ep_idx)
+{
+    sim.ep[ep_idx].rdy_polls++;
+    return sim.ep[ep_idx].rdy ? RESET : SET;
+}
+
+BL_Err_Type USB_Set_EPx_Rdy(USB_EP_ID ep_idx)
+{
+    sim.ep[ep_idx].rdy = true;
+    return SUCCESS;
+}
+
+uint16_t USB_Get_EPx_TX_FIFO_CNT(USB_EP_ID ep_idx)
+{
+    return (uint16_t)(sizeof(sim.ep[ep_idx].fifo) - sim.ep[ep_idx].len);
+}
+
+uint16_t USB_Get_EPx_RX_FIFO_CNT(USB_EP_ID ep_idx)
+{
+    return (uint16_t)(sim.ep[ep_idx].len - sim.ep[ep_idx].pos);
+}
+
+void memcopy_to_fifo(void *fifo_addr, uint8_t *data, uint32_t length)
+{
+    struct sim_ep *e = fifo_ep(fifo_addr, USB_EP1_TX_FIFO_WDATA_OFF);
+    if (e->rdy || e->len + length > sizeof(e->fifo)) {
+        abort();
+    }
+    memcpy(e->fifo + e->len, data, length);
+    e->len += length;
+}
+
+void fifocopy_to_mem(void *fifo_addr, uint8_t *data, uint32_t length)
+{
+    struct sim_ep *e = fifo_ep(fifo_addr, USB_EP1_RX_FIFO_RDATA_OFF);
+    if (e->pos + length > e->len) {
+        abort();
+    }
+    memcpy(data, e->fifo + e->pos, length);
+    e->pos += length;
+}
+
+int sim_host_take_in(uint8_t ep_idx, uint8_t data[64])
+{
+    struct sim_ep *e = &sim.ep[ep_idx];
+    if (!e->rdy || sim.host_in_paused) {
+        return -1;
+    }
+    if (e->len < SIM_FTDI_STATUS_LEN) {
+        abort();
+    }
+    int n = (int)(e->len - SIM_FTDI_STATUS_LEN);
+    memcpy(data, e->fifo + SIM_FTDI_STATUS_LEN, (size_t)n);
+    e->len = 0;
+    e->rdy = false;
+    return n;
+}
+
+uint64_t mtimer_get_time_us(void)
+{
+    return sim.time_us;
+}
+
+uint32_t usbd_ftdi_get_sof_tick(void)
+{
+    return (uint32_t)(sim.time_us / SIM_FRAME_US);
+}
+
+uint32_t usbd_ftdi_get_latency_timer2(void)
+{
+    return SIM_LATENCY_TIMER_MS;
+}
+
+void led_toggle(uint8_t idx)
+{
+    (void)idx;
 }
 
 /* ---- host ---- */
@@ -262,8 +346,16 @@ void sim_run(const uint8_t *stream, size_t len, size_t want_in)
         size_t in_before = sim.in_len;
 
         usbd_cdc_jtag_out(JTAG_OUT_EP);
-        usbd_cdc_jtag_in(JTAG_IN_EP);
+        if (!sim.ep[USB_EP_GET_IDX(JTAG_IN_EP)].rdy) {
+            usbd_cdc_jtag_in(JTAG_IN_EP);
+        }
         jtag_process();
+        uint8_t packet[64];
+        int n = sim_host_take_in(USB_EP_GET_IDX(JTAG_IN_EP), packet);
+        if (n > 0) {
+            in_append(packet, (uint32_t)n);
+        }
+        sim.time_us += SIM_FRAME_US;
 
         bool sent_all = sim.out_pos == sim.out_len && sim.out_armed;
         if (sent_all && sim.in_len >= want_in) {

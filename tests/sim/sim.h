@@ -30,6 +30,19 @@ struct sim_tap {
     uint32_t dr_updates;
 };
 
+/* One data endpoint of the USB controller: RDY set means armed (an IN packet
+ * waits for the host, or an OUT endpoint waits for host data). */
+#define SIM_EPS 5
+#define SIM_FTDI_STATUS_LEN 2
+
+struct sim_ep {
+    bool rdy;
+    uint8_t fifo[64];
+    uint32_t len;
+    uint32_t pos;
+    uint64_t rdy_polls;
+};
+
 struct sim {
     struct sim_tap tap;
     bool tms;
@@ -45,6 +58,10 @@ struct sim {
     uint8_t *in;
     size_t in_len;
     size_t in_cap;
+
+    struct sim_ep ep[SIM_EPS];
+    bool host_in_paused;
+    uint64_t time_us;
 };
 
 extern struct sim sim;
@@ -60,6 +77,11 @@ void sim_reset(void);
  * endpoint receives its next packet at once, as a busy USB host does.
  */
 void sim_run(const uint8_t *stream, size_t len, size_t want_in);
+
+/* Let the host take the armed IN packet of endpoint ep_idx, unless the host is
+ * paused: copies its payload (after the FTDI status bytes) to data and returns
+ * the payload length, or -1 when no packet was taken. */
+int sim_host_take_in(uint8_t ep_idx, uint8_t data[64]);
 
 /* Bits recorded by the recording data register in its last Shift-DR. */
 bool sim_dr_bit(uint32_t i);
