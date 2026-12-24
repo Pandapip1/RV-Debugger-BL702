@@ -8,6 +8,14 @@
 #include <string.h>
 
 #include "sim/sim.h"
+#include "hal_usb.h"
+#include "ring_buffer.h"
+#include "usbd_core.h"
+#include "usbd_ftdi.h"
+#include "mpsse.h"
+#include "ftdi_ep.h"
+
+extern void usbd_cdc_jtag_in(uint8_t ep);
 
 struct stream {
     uint8_t *buf;
@@ -280,6 +288,112 @@ static int test_gpiol1_wait_is_bad_command(void)
     return 0;
 }
 
+/* The host stops reading an IN endpoint while an armed packet waits.  A send
+ * on that busy endpoint must return after one look at its ready bit (the
+ * factory firmware spins 0xFFFFFF polls, about 4.4 s, with the JTAG engine
+ * stopped); the data stays queued and goes out on the next endpoint-free
+ * event once the host reads again. */
+static int busy_in_check(uint8_t ep, Ring_Buffer_Type *rb, void (*send)(Ring_Buffer_Type *rb, uint8_t ep),
+                         const uint8_t *data, size_t n)
+{
+    uint8_t idx = USB_EP_GET_IDX(ep);
+    uint8_t got[1024];
+    size_t got_len = 0;
+
+    sim.host_in_paused = true;
+    send(rb, ep);
+    CHECK(sim.ep[idx].rdy, "first packet not armed");
+    uint64_t polls = sim.ep[idx].rdy_polls;
+    send(rb, ep);
+    CHECK(sim.ep[idx].rdy_polls - polls <= 1, "send polled a busy endpoint %llu times",
+          (unsigned long long)(sim.ep[idx].rdy_polls - polls));
+
+    sim.host_in_paused = false;
+    for (size_t step = 0; got_len < n && step < n; step++) {
+        uint8_t packet[64];
+        int k = sim_host_take_in(idx, packet);
+        if (k > 0) {
+            CHECK(got_len + (size_t)k <= sizeof(got), "more data than sent");
+            memcpy(got + got_len, packet, (size_t)k);
+            got_len += (size_t)k;
+        }
+        if (!sim.ep[idx].rdy) {
+            send(rb, ep);
+        }
+    }
+    CHECK(got_len == n && memcmp(got, data, n) == 0, "host got %zu of %zu bytes intact", got_len, n);
+    return 0;
+}
+
+static void send_jtag(Ring_Buffer_Type *rb, uint8_t ep)
+{
+    (void)rb;
+    usbd_cdc_jtag_in(ep);
+}
+
+static void send_ring(Ring_Buffer_Type *rb, uint8_t ep)
+{
+    usb_dc_ftdi_send_from_ringbuffer(rb, ep);
+}
+
+static int test_busy_jtag_in(void)
+{
+    enum { N = 300 };
+    uint8_t *data = pattern(N, 7);
+
+    sim_reset();
+    mpsse_respond(data, N);
+    int r = busy_in_check(JTAG_IN_EP, NULL, send_jtag, data, N);
+    free(data);
+    return r;
+}
+
+static int test_busy_uart_in(void)
+{
+    enum { N = 300 };
+    static uint8_t buf[1024];
+    Ring_Buffer_Type rb;
+    uint8_t *data = pattern(N, 11);
+
+    sim_reset();
+    Ring_Buffer_Init(&rb, buf, sizeof(buf), NULL, NULL);
+    Ring_Buffer_Write(&rb, data, N);
+    int r = busy_in_check(CDC_IN_EP, &rb, send_ring, data, N);
+    free(data);
+    return r;
+}
+
+/* An armed OUT endpoint has nothing to read yet: a receive must return after
+ * one look and take the packet on the OUT-done event. */
+static int test_busy_uart_out(void)
+{
+    static uint8_t buf[1024];
+    Ring_Buffer_Type rb;
+    uint8_t idx = USB_EP_GET_IDX(CDC_OUT_EP);
+    uint8_t *data = pattern(40, 13);
+    uint8_t got[40];
+
+    sim_reset();
+    Ring_Buffer_Init(&rb, buf, sizeof(buf), NULL, NULL);
+    sim.ep[idx].rdy = true;
+    uint64_t polls = sim.ep[idx].rdy_polls;
+    usb_dc_ftdi_receive_to_ringbuffer(&rb, CDC_OUT_EP);
+    CHECK(sim.ep[idx].rdy_polls - polls <= 1, "receive polled a busy endpoint %llu times",
+          (unsigned long long)(sim.ep[idx].rdy_polls - polls));
+    CHECK(Ring_Buffer_Get_Length(&rb) == 0, "received data from an armed endpoint");
+
+    memcpy(sim.ep[idx].fifo, data, sizeof(got));
+    sim.ep[idx].len = sizeof(got);
+    sim.ep[idx].pos = 0;
+    sim.ep[idx].rdy = false;
+    usb_dc_ftdi_receive_to_ringbuffer(&rb, CDC_OUT_EP);
+    CHECK(Ring_Buffer_Read(&rb, got, sizeof(got)) == sizeof(got) && memcmp(got, data, sizeof(got)) == 0,
+          "OUT packet not received intact");
+    CHECK(sim.ep[idx].rdy, "OUT endpoint not re-armed");
+    free(data);
+    return 0;
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -296,6 +410,9 @@ static const struct test tests[] = {
     { "clock_only", test_clock_only },
     { "tck_rate", test_tck_rate },
     { "gpiol1_wait_is_bad_command", test_gpiol1_wait_is_bad_command },
+    { "busy_jtag_in", test_busy_jtag_in },
+    { "busy_uart_in", test_busy_uart_in },
+    { "busy_uart_out", test_busy_uart_out },
 };
 
 int main(void)

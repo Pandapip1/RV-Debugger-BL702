@@ -1,6 +1,5 @@
 #include "hal_usb.h"
 #include "hal_mtimer.h"
-#include "bflb_platform.h"
 #include "bl702_usb.h"
 #include "usbd_core.h"
 #include "usbd_ftdi.h"
@@ -17,7 +16,6 @@ uint16_t usb_dc_ftdi_send_from_ringbuffer(Ring_Buffer_Type *rb, uint8_t ep)
 {
     uint8_t ep_idx;
     uint8_t channel;
-    uint32_t timeout = 0x00FFFFFF;
 
     ep_idx = USB_EP_GET_IDX(ep);
     channel = (ep_idx - 1) / 2;
@@ -27,14 +25,9 @@ uint16_t usb_dc_ftdi_send_from_ringbuffer(Ring_Buffer_Type *rb, uint8_t ep)
         return -USB_DC_EP_DIR_ERR;
     }
 
-    while (!USB_Is_EPx_RDY_Free(ep_idx))
+    if (!USB_Is_EPx_RDY_Free(ep_idx))
     {
-        timeout--;
-        if (!timeout)
-        {
-            MSG("ep%d wait free timeout\r\n", ep);
-            return -USB_DC_EP_TIMEOUT_ERR;
-        }
+        return -USB_DC_EP_BUSY_ERR;
     }
 
     uintptr_t addr = USB_BASE + 0x118 + (ep_idx - 1) * 0x10;
@@ -91,7 +84,6 @@ int usb_dc_ftdi_receive_to_ringbuffer(Ring_Buffer_Type *rb, uint8_t ep)
 {
     uint8_t ep_idx;
     uint8_t recv_len;
-    uint32_t timeout = 0x00FFFFFF;
     static bool overflow_flag[8] = {false};
 
     /* Check if OUT ep */
@@ -103,14 +95,9 @@ int usb_dc_ftdi_receive_to_ringbuffer(Ring_Buffer_Type *rb, uint8_t ep)
 
     ep_idx = USB_EP_GET_IDX(ep);
 
-    while (!USB_Is_EPx_RDY_Free(ep_idx))
+    if (!USB_Is_EPx_RDY_Free(ep_idx))
     {
-        timeout--;
-        if (!timeout)
-        {
-            //USB_DC_LOG_ERR("ep%d wait free timeout\r\n", ep);
-            return -USB_DC_EP_TIMEOUT_ERR;
-        }
+        return -USB_DC_EP_BUSY_ERR;
     }
     recv_len = USB_Get_EPx_RX_FIFO_CNT(ep_idx);
     
