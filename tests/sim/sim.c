@@ -228,7 +228,7 @@ static void in_append(const uint8_t *data, uint32_t len)
 static struct sim_ep *fifo_ep(void *fifo_addr, uint32_t first_off)
 {
     uint32_t off = (uint32_t)(uintptr_t)fifo_addr - USB_BASE - first_off;
-    uint32_t idx = off / USB_EP_FIFO_STRIDE + 1;
+    uint32_t idx = off / USB_EP_FIFO_STRIDE;
     if (off % USB_EP_FIFO_STRIDE || idx >= SIM_EPS) {
         abort();
     }
@@ -259,7 +259,7 @@ uint16_t USB_Get_EPx_RX_FIFO_CNT(USB_EP_ID ep_idx)
 
 void memcopy_to_fifo(void *fifo_addr, uint8_t *data, uint32_t length)
 {
-    struct sim_ep *e = fifo_ep(fifo_addr, USB_EP1_TX_FIFO_WDATA_OFF);
+    struct sim_ep *e = fifo_ep(fifo_addr, USB_EP0_TX_FIFO_WDATA_OFFSET);
     if (e->rdy || e->len + length > sizeof(e->fifo)) {
         abort();
     }
@@ -269,7 +269,7 @@ void memcopy_to_fifo(void *fifo_addr, uint8_t *data, uint32_t length)
 
 void fifocopy_to_mem(void *fifo_addr, uint8_t *data, uint32_t length)
 {
-    struct sim_ep *e = fifo_ep(fifo_addr, USB_EP1_RX_FIFO_RDATA_OFF);
+    struct sim_ep *e = fifo_ep(fifo_addr, USB_EP0_RX_FIFO_RDATA_OFFSET);
     if (e->pos + length > e->len) {
         abort();
     }
@@ -291,6 +291,13 @@ int sim_host_take_in(uint8_t ep_idx, uint8_t data[64])
     e->len = 0;
     e->rdy = false;
     return n;
+}
+
+BL_Err_Type USB_Set_EPx_Xfer_Size(USB_EP_ID ep_idx, uint8_t size)
+{
+    (void)ep_idx;
+    (void)size;
+    return SUCCESS;
 }
 
 uint64_t mtimer_get_time_us(void)
