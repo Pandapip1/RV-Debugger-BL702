@@ -394,6 +394,66 @@ static int test_busy_uart_out(void)
     return 0;
 }
 
+static usb_dc_device_t usb_dev;
+
+static void usb_dev_init(void)
+{
+    memset(&usb_dev, 0, sizeof(usb_dev));
+    for (int i = 0; i < SIM_EPS; i++) {
+        uint8_t type = i ? USBD_EP_TYPE_BULK : USBD_EP_TYPE_CTRL;
+        usb_dev.in_ep[i] = (usb_dc_ep_state_t){ .ep_ena = 1, .ep_cfg = { .ep_addr = (uint8_t)(USB_EP_DIR_IN | i),
+                                                .ep_mps = USB_FS_MAX_PACKET_SIZE, .ep_type = type } };
+        usb_dev.out_ep[i] = (usb_dc_ep_state_t){ .ep_ena = 1, .ep_cfg = { .ep_addr = (uint8_t)i,
+                                                 .ep_mps = USB_FS_MAX_PACKET_SIZE, .ep_type = type } };
+    }
+}
+
+/* A device always accepts a SETUP packet (USB 2.0): the SETUP read takes the
+ * EP0 FIFO even while EP0 is still armed from the previous transfer. */
+static int test_setup_while_ep0_armed(void)
+{
+    const uint8_t setup[8] = { 0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00 };
+    uint8_t got[8] = { 0 };
+    uint32_t n = 0;
+
+    sim_reset();
+    usb_dev_init();
+    memcpy(sim.ep[0].fifo, setup, sizeof(setup));
+    sim.ep[0].len = sizeof(setup);
+    sim.ep[0].rdy = true;
+    uint64_t polls = sim.ep[0].rdy_polls;
+    int r = usb_dc_ep_read_setup(&usb_dev.parent, got, sizeof(got), &n);
+    CHECK(r == USB_DC_OK && n == sizeof(setup) && memcmp(got, setup, sizeof(setup)) == 0,
+          "SETUP read returned %d with %u bytes", r, n);
+    CHECK(sim.ep[0].rdy_polls == polls, "SETUP read polled EP0 ready %llu times",
+          (unsigned long long)(sim.ep[0].rdy_polls - polls));
+    return 0;
+}
+
+/* Every other endpoint read and write on a busy endpoint returns busy after
+ * one look at its ready bit. */
+static int test_sdk_busy_endpoints(void)
+{
+    uint8_t data[16] = { 0 };
+    uint32_t n = 0;
+
+    sim_reset();
+    usb_dev_init();
+    const uint8_t eps[] = { JTAG_IN_EP, CDC_IN_EP, JTAG_OUT_EP, CDC_OUT_EP, USB_CONTROL_IN_EP0, USB_CONTROL_OUT_EP0 };
+    for (size_t i = 0; i < sizeof(eps); i++) {
+        uint8_t idx = USB_EP_GET_IDX(eps[i]);
+        sim.ep[idx].rdy = true;
+        uint64_t polls = sim.ep[idx].rdy_polls;
+        int r = USB_EP_DIR_IS_IN(eps[i]) ? usb_dc_ep_write(&usb_dev.parent, eps[i], data, sizeof(data), &n)
+                                         : usb_dc_ep_read(&usb_dev.parent, eps[i], data, sizeof(data), &n);
+        CHECK(sim.ep[idx].rdy_polls - polls <= 1 && r == -USB_DC_EP_BUSY_ERR,
+              "ep 0x%02x: returned %d after %llu ready polls", eps[i], r,
+              (unsigned long long)(sim.ep[idx].rdy_polls - polls));
+        sim.ep[idx].rdy = false;
+    }
+    return 0;
+}
+
 struct test {
     const char *name;
     int (*run)(void);
@@ -413,6 +473,8 @@ static const struct test tests[] = {
     { "busy_jtag_in", test_busy_jtag_in },
     { "busy_uart_in", test_busy_uart_in },
     { "busy_uart_out", test_busy_uart_out },
+    { "setup_while_ep0_armed", test_setup_while_ep0_armed },
+    { "sdk_busy_endpoints", test_sdk_busy_endpoints },
 };
 
 int main(void)

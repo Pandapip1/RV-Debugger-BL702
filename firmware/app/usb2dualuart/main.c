@@ -189,7 +189,6 @@ static int usb_dc_ftdi_receive_to_ringbuffer(struct device *dev,
   size_t _epid;
   uint8_t ep_idx;
   uint8_t recv_len;
-  uint32_t timeout = 0x0000FFFF;
   static bool overflow_flag[2] = {false, false};
 
   /* Check if OUT ep */
@@ -200,12 +199,8 @@ static int usb_dc_ftdi_receive_to_ringbuffer(struct device *dev,
   ep_idx = USB_EP_GET_IDX(ep);
   _epid = (ep_idx - 1) / 2;
 
-  while (!USB_Is_EPx_RDY_Free(ep_idx)) {
-    timeout--;
-    if (!timeout) {
-      LOG_E("ep%d wait free timeout\r\n", ep);
-      return -USB_DC_EP_TIMEOUT_ERR;
-    }
+  if (!USB_Is_EPx_RDY_Free(ep_idx)) {
+    return -USB_DC_EP_BUSY_ERR;
   }
 
   recv_len = USB_Get_EPx_RX_FIFO_CNT(ep_idx);
@@ -237,7 +232,6 @@ static int usb_dc_ftdi_send_from_ringbuffer(struct device *dev,
                                             Ring_Buffer_Type *rb, uint8_t ep) {
   size_t _epid;
   uint8_t ep_idx;
-  uint32_t timeout = 0x0000FFFF;
   static uint8_t ftdi_header[2] = {0x01, 0x60};
   static uint64_t last_send[2] = {0, 0};
 
@@ -249,12 +243,8 @@ static int usb_dc_ftdi_send_from_ringbuffer(struct device *dev,
     return -USB_DC_EP_DIR_ERR;
   }
 
-  while (!USB_Is_EPx_RDY_Free(ep_idx)) {
-    timeout--;
-    if (!timeout) {
-      LOG_E("ep%d wait free timeout\r\n", ep);
-      return -USB_DC_EP_TIMEOUT_ERR;
-    }
+  if (!USB_Is_EPx_RDY_Free(ep_idx)) {
+    return -USB_DC_EP_BUSY_ERR;
   }
 
   uint32_t addr = USB_BASE + 0x118 + (ep_idx - 1) * 0x10;

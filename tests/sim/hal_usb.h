@@ -24,7 +24,6 @@ enum usb_error_type {
     USB_DC_OK = 0,
     USB_DC_EP_DIR_ERR = 1,
     USB_DC_EP_EN_ERR = 2,
-    USB_DC_EP_TIMEOUT_ERR = 3,
     USB_DC_ADDR_ERR = 4,
     USB_DC_RB_SIZE_SMALL_ERR = 5,
     USB_DC_ZLP_ERR = 6,
